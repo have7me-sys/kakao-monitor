@@ -1,8 +1,12 @@
-# NOTICE — Use at your own risk
+# NOTICE — Internal use only, use at your own risk
 
-This is an independent, unofficial tool. It is NOT affiliated with Kakao Corp.
+This is an internal-use-only tool. Do not distribute, sell, or share it.
+It is NOT affiliated with Kakao Corp.
 Automating or scraping the KakaoTalk client may violate KakaoTalk's Terms of Service.
 Your account may be restricted, suspended, or terminated. That risk is yours.
+The user must be present at their own PC, using their own account, in rooms
+they already belong to. Whether they look at the messages is their choice —
+this tool does not monitor anyone else's account or rooms.
 
 - Only rooms you already belong to, only your own account.
 - Read-only by default. Auto-send is OFF.
