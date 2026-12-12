@@ -95,17 +95,43 @@ def main():
     out_csv = share_dir / "ng_new.csv"
     state = load_state()
     seen = set(state.get("seen_hashes", []))
-    print(f"kakao-monitor v1.1 started. rooms={cfg['rooms']} interval={interval}s out={out_csv}")
+    print(f"kakao-monitor v1.2 started. rooms={cfg['rooms']} interval={interval}s out={out_csv}")
     print("원문은 raw/<날짜>.jsonl에 전문 그대로, 사진은 photos/<날짜>/에 저장합니다.")
+    status_path = share_dir / "status.json"
+    log_path = share_dir / "monitor.log"
+    def _log_line(s):
+        line = f"{datetime.now():%Y-%m-%d %H:%M:%S} {s}"
+        print(line, flush=True)
+        try:
+            with log_path.open("a", encoding="utf-8") as f:
+                f.write(line + "\n")
+        except Exception:
+            pass
+    _log_line(f"시작. 방={cfg['rooms']} 간격={interval}초")
     while True:
+        total_read = 0
+        total_new = 0
+        last_error = ""
         for room in cfg["rooms"]:
             try:
                 msgs = read_room(room)
+                total_read += len(msgs)
+                before = len(seen)
+                for m in msgs:
+                    if process_message(cfg, share_dir, room, m, seen, out_csv):
+                        total_new += 1
+                _log_line(f"{room}: 읽은 메시지 {len(msgs)}개, 새로 본 메시지 {len(seen)-before}개")
             except Exception as e:
-                print(f"[read] {room}: {e}", file=sys.stderr)
+                last_error = str(e)
+                _log_line(f"{room}: 읽기 실패 — {e}")
                 continue
-            for m in msgs:
-                process_message(cfg, share_dir, room, m, seen, out_csv)
+        status = {"last_poll": datetime.now().isoformat(), "messages_read": total_read,
+                  "new_records": total_new, "seen_total": len(seen),
+                  "last_error": last_error, "rooms": cfg["rooms"]}
+        try:
+            status_path.write_text(json.dumps(status, ensure_ascii=False, indent=2), encoding="utf-8")
+        except Exception:
+            pass
         save_state({"seen_hashes": sorted(seen)[-5000:]})
         time.sleep(interval)
 
