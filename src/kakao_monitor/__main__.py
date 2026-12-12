@@ -81,10 +81,13 @@ def process_message(cfg, share_dir, room, msg, seen, out_csv):
 def main():
     import argparse
     ap = argparse.ArgumentParser()
-    ap.add_argument("--config", default="config.json")
+    ap.add_argument("--config", default=None)
     ap.add_argument("--gui", action="store_true", help="폴더 선택 GUI로 실행")
     args = ap.parse_args()
-    if args.gui:
+    # v1.3 fix: double-clicking the exe passes no args and there is no
+    # config.json next to it, so the old code crashed instantly with no
+    # window at all. Default to the GUI unless a config is explicitly given.
+    if args.gui or args.config is None or not Path(args.config).exists():
         from .gui import run_gui
         run_gui()
         return
