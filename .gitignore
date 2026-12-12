@@ -1,0 +1,16 @@
+config.json
+credentials.json
+*.json
+!config.example.json
+!keywords_v2.json
+state.json
+__pycache__/
+*.pyc
+dist/
+build/
+*.spec
+!kakao-monitor.spec
+C:/kakao_share/
+ng_new.csv
+*.log
+.venv/
