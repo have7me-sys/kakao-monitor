@@ -1,44 +1,93 @@
-"""kakao-monitor entry point — Windows only.
+"""kakao-monitor v1.1 — Windows only.
 
-Polls KakaoTalk PC via kakaotalk-mcp every polling_interval_seconds,
-filters with keyword v2, writes Tier1/Tier2 rows to C:/kakao_share/ng_new.csv
-and, when credentials.json exists, to Google Sheets NG Tracker.
+Polls KakaoTalk PC via kakaotalk-mcp (controller.read_chat_messages +
+parser.parse_chat_text) every polling_interval_seconds, filters with
+keyword v2, and records:
+  1) Full original text for EVERY new message -> share_dir/raw/<date>.jsonl
+  2) Tier1 / Tier2 / photo-only rows -> share_dir/ng_new.csv (full text, no truncation)
+  3) Same rows -> Google Sheets NG Tracker, when credentials.json exists
+  4) Photo-only messages -> share_dir/photos/<date>/ via KakaoTalk cache
+     (cache is NOT per-room — labelled as recent-cache, never claimed exact)
 
-Auto-send is OFF by default. Do not enable it without the user's approval.
-Reading is the default. Sending a message in a room needs explicit approval.
+Auto-send is OFF. Reading only.
+Run with --gui for the folder-picker launcher, or --config config.json for CLI.
 """
 import csv
 import hashlib
 import json
+import sys
 import time
 from datetime import datetime
 from pathlib import Path
 
+from .archive import archive_message
 from .filter import classify, extract_process, extract_skid
+from .reader import download_photos, read_room
 from .state import load_state, save_state
 
-# NOTE: kakaotalk-mcp is an MCP server. In v1 the watcher calls its
-# read path through the MCP client on the same PC (Claude Desktop / CLI).
-# The exact Win32 read is delegated to kakaotalk-mcp — do not re-implement
-# scraping here. PC testing must confirm kakao_read_messages works for
-# the three rooms before enabling the loop for all rooms.
-# TODO(PC test): wire read_new_messages(room) to the MCP tool and verify
-# with one room (구매공정방) for one day before expanding to three rooms.
+def _msg_hash(room, msg):
+    key = f"{room}|{msg.get('time','')}|{msg.get('sender','')}|{msg.get('text','')}"
+    return hashlib.sha256(key.encode()).hexdigest()
 
-def read_new_messages(room):
-    """Placeholder — replace with the kakaotalk-mcp read call on the PC.
-    Returns a list of dicts: {time, sender, text}.
-    """
-    raise NotImplementedError(
-        "PC test required: wire this to kakaotalk-mcp kakao_read_messages "
-        f"for room {room!r} on the dedicated Windows PC."
-    )
+def _today():
+    return datetime.now().strftime("%Y-%m-%d")
+
+def process_message(cfg, share_dir, room, msg, seen, out_csv):
+    h = _msg_hash(room, msg)
+    if h in seen:
+        return None
+    seen.add(h)
+    # 1) Full original text, always — even if no keyword matches.
+    raw_path = archive_message(share_dir, room, msg)
+    text = msg.get("text", "")
+    is_photo = bool(msg.get("is_photo"))
+    # Photo-only: text is exactly "사진" (or empty). It must be recorded,
+    # even with no content — content may follow within 5 minutes.
+    if is_photo or text.strip() == "사진":
+        tier, matched = "photo-only", ["사진"]
+    else:
+        tier, matched = classify(text)
+    if not tier:
+        return None
+    photo_dir = ""
+    if is_photo:
+        photo_dir = str(Path(share_dir) / "photos" / _today())
+        try:
+            downloaded = download_photos(room, photo_dir, max_images=5)
+            photo_dir = f"{photo_dir} ({len(downloaded)}장, 최근 캐시 — 방 구분 불가)"
+        except Exception as e:
+            photo_dir = f"{photo_dir} (다운로드 실패: {e})"
+    summary = text[:120].replace("\n", " / ") if text else "사진만 올라옴, 내용 확인 필요"
+    row = [
+        msg.get("time", ""), room, msg.get("sender", ""), extract_process(text),
+        extract_skid(text), summary, text,  # full text, no truncation
+        "있음" if is_photo else "", tier,
+        "미정", "사진 내용 설명 없음" if is_photo else "",
+        "사진이 어떤 불량인지 확인 필요" if is_photo else "",
+        "알람 대기" if tier == "Tier1" else "요약 대기",
+    ]
+    with out_csv.open("a", newline="", encoding="utf-8-sig") as f:
+        csv.writer(f).writerow(row)
+    # 3) Sheets, best-effort — CSV + raw JSONL are the fallback.
+    try:
+        from .sheets import append_rows
+        if Path("credentials.json").exists():
+            append_rows([row])
+    except Exception as e:
+        print(f"[sheets] append failed, CSV kept: {e}", file=sys.stderr)
+    print(f"[{tier}] {room} {msg.get('sender','')}: {matched} raw={raw_path}")
+    return row
 
 def main():
     import argparse
     ap = argparse.ArgumentParser()
     ap.add_argument("--config", default="config.json")
+    ap.add_argument("--gui", action="store_true", help="폴더 선택 GUI로 실행")
     args = ap.parse_args()
+    if args.gui:
+        from .gui import run_gui
+        run_gui()
+        return
     cfg = json.loads(Path(args.config).read_text(encoding="utf-8"))
     interval = int(cfg.get("polling_interval_seconds", 20))
     share_dir = Path(cfg.get("share_dir", "C:/kakao_share"))
@@ -46,27 +95,17 @@ def main():
     out_csv = share_dir / "ng_new.csv"
     state = load_state()
     seen = set(state.get("seen_hashes", []))
-    print(f"kakao-monitor started. rooms={cfg['rooms']} interval={interval}s out={out_csv}")
+    print(f"kakao-monitor v1.1 started. rooms={cfg['rooms']} interval={interval}s out={out_csv}")
+    print("원문은 raw/<날짜>.jsonl에 전문 그대로, 사진은 photos/<날짜>/에 저장합니다.")
     while True:
         for room in cfg["rooms"]:
             try:
-                msgs = read_new_messages(room)
-            except NotImplementedError as e:
-                print(e)
-                print("Stopping: wire the MCP read call first, then re-run.")
-                return
+                msgs = read_room(room)
+            except Exception as e:
+                print(f"[read] {room}: {e}", file=sys.stderr)
+                continue
             for m in msgs:
-                h = hashlib.sha256(f"{room}|{m['time']}|{m['sender']}|{m['text']}".encode()).hexdigest()
-                if h in seen:
-                    continue
-                seen.add(h)
-                tier, matched = classify(m["text"])
-                if not tier:
-                    continue
-                row = [m["time"], room, m["sender"], extract_process(m["text"]), extract_skid(m["text"]), m["text"][:120].replace("\n", " / "), m["text"][:500].replace("\n", " / "), "있음" if "사진" in m["text"] else "", tier, "미정", "", "", "알람 대기" if tier == "Tier1" else "요약 대기"]
-                with out_csv.open("a", newline="", encoding="utf-8-sig") as f:
-                    csv.writer(f).writerow(row)
-                print(f"[{tier}] {room} {m['sender']}: {matched}")
+                process_message(cfg, share_dir, room, m, seen, out_csv)
         save_state({"seen_hashes": sorted(seen)[-5000:]})
         time.sleep(interval)
 
